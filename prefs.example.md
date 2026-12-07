@@ -1,0 +1,7 @@
+- Default budget: ₹800 per grocery order, ₹500 per food order
+- Delivery: use my saved Home address unless I say otherwise
+- Diet: (e.g. vegetarian / no restriction)
+- Pantry, things I usually have: salt, oil, onions
+- My usual weekly list: milk 1L x2, eggs 12, bread, bananas, curd
+- Milk: fresh pouch full cream, Amul; else Heritage, Nandini or Milky Mist. Never UHT / carton
+- Coke: Diet Coke 1 can; else Coca-Cola 400ml PET bottle

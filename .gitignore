@@ -1,0 +1,11 @@
+# secrets and personal data - never commit
+.env
+.swiggy_tokens.json
+allowed_chats.json
+prefs.md
+
+# local environment
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
