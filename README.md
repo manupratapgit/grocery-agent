@@ -76,3 +76,10 @@ python agent.py --cli
 
 ## Give it a try
 Link to start the agent: https://t.me/GroceryManBot
+
+## Models and cost
+- Auto mode (default): Haiku for routine orders; moves to Sonnet for open-ended requests ("plan the week", recipes, party) or when Haiku hits errors.
+- Telegram (owner): `/model` shows the mode, `/model auto | haiku | sonnet` switches live. Start any message with `!` to use Sonnet just for that request.
+- Each reply ends with `· haiku` or `· sonnet`. Set `SHOW_MODEL=0` in `.env` to hide it.
+- Prompt caching: instructions + Swiggy tool list (~14k tokens) are cached, so repeat calls read them at a fraction of the price. Terminal prints tokens per call (`in`, `cached`, `cache_write`, `out`).
+- Optional `.env`: `MODEL_MODE`, `MODEL_FAST`, `MODEL_SMART`.

@@ -31,7 +31,13 @@ from mcp.shared.auth import (
 HERE = Path(__file__).parent
 load_dotenv(HERE / ".env")
 
-MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
+MODEL_SMART = os.getenv("MODEL_SMART") or os.getenv("MODEL") or "claude-sonnet-5-5"
+MODEL_FAST = os.getenv("MODEL_FAST", "claude-haiku-5-5")
+MODEL_MODE = os.getenv("MODEL_MODE", "auto")  # auto | haiku | sonnet  (change live with /model)
+SHOW_MODEL = os.getenv("SHOW_MODEL", "1") == "1"
+# words that suggest an open-ended request -> start on the smart model
+OPEN_ENDED = re.compile(r"\b(plan|week|weekly|suggest|ideas?|party|something|recipe|menu|dinner|lunch|breakfast|"
+                        r"ingredients|guests|healthy|compare|cheapest|best)\b", re.I)
 SWIGGY_URL = os.getenv("SWIGGY_MCP_URL", "https://mcp.swiggy.com/im")  # /im = Instamart, /food = Food
 SWIGGY_SCOPE = os.getenv("SWIGGY_SCOPE") or None
 CALLBACK_PORT = int(os.getenv("OAUTH_CALLBACK_PORT", "3030"))
@@ -251,6 +257,7 @@ class Agent:
         self.history: list = []
         self.approved = False
         self.is_owner = True  # set per message by the Telegram front end
+        self.mode = MODEL_MODE if MODEL_MODE in ("auto", "haiku", "sonnet") else "auto"
         self.tools = tools + [SAVE_PREF_TOOL]
 
     def _trim(self):
@@ -289,25 +296,70 @@ class Agent:
         text = "\n".join(parts) or json.dumps(getattr(result, "structured_content", None) or {})
         return text[:20000], bool(getattr(result, "is_error", False))
 
+    def _pick_model(self, text: str) -> str:
+        if self.mode == "haiku":
+            return MODEL_FAST
+        if self.mode == "sonnet":
+            return MODEL_SMART
+        if len(text) > 160 or OPEN_ENDED.search(text):
+            return MODEL_SMART
+        return MODEL_FAST
+
+    def _cached_messages(self) -> list:
+        """Copy of history with a cache breakpoint on the newest message, so each step
+        of the tool loop re-reads the earlier conversation from cache."""
+        msgs = list(self.history)
+        last = dict(msgs[-1])
+        content = last["content"]
+        if isinstance(content, str):
+            content = [{"type": "text", "text": content}]
+        else:
+            content = [dict(b) if isinstance(b, dict) else b for b in content]
+        if content and isinstance(content[-1], dict):
+            content[-1] = {**content[-1], "cache_control": {"type": "ephemeral"}}
+        last["content"] = content
+        msgs[-1] = last
+        return msgs
+
     async def ask(self, user_text: str) -> str:
+        force_smart = user_text.startswith("!")
+        if force_smart:
+            user_text = user_text[1:].strip()
         # a YES only counts right after a full ORDER REVIEW
         last = next((m for m in reversed(self.history) if m["role"] == "assistant"), None)
         last_text = "".join(getattr(b, "text", "") for b in (last["content"] if last else []))
         self.approved = bool(YES.match(user_text)) and "ORDER REVIEW" in last_text
+        model = MODEL_SMART if force_smart else self._pick_model(user_text)
         self.history.append({"role": "user", "content": user_text})
-        for _ in range(25):  # max tool steps per message
+        # system prompt + tool list are identical on every call: cache them
+        system = [{"type": "text", "text": build_system(), "cache_control": {"type": "ephemeral"}}]
+        tools = [dict(t) for t in self.tools]
+        tools[-1] = {**tools[-1], "cache_control": {"type": "ephemeral"}}
+        errors = 0
+        for step in range(25):  # max tool steps per message
+            # auto mode: move up to the smart model if the fast one is struggling
+            if self.mode == "auto" and model == MODEL_FAST and (errors >= 2 or step >= 10):
+                model = MODEL_SMART
+                print("  -> switching to smart model")
             resp = await self.claude.messages.create(
-                model=MODEL, max_tokens=2000, system=build_system(),
-                tools=self.tools, messages=self.history,
+                model=model, max_tokens=2000, system=system,
+                tools=tools, messages=self._cached_messages(),
             )
+            u = resp.usage
+            print(f"  [{model}] in={u.input_tokens} cached={getattr(u, 'cache_read_input_tokens', 0) or 0} "
+                  f"cache_write={getattr(u, 'cache_creation_input_tokens', 0) or 0} out={u.output_tokens}")
             self.history.append({"role": "assistant", "content": resp.content})
             if resp.stop_reason != "tool_use":
                 self._trim()
-                return "".join(b.text for b in resp.content if b.type == "text").strip() or "(done)"
+                reply = "".join(b.text for b in resp.content if b.type == "text").strip() or "(done)"
+                if SHOW_MODEL:
+                    reply += f"\n\n· {'sonnet' if model == MODEL_SMART else 'haiku'}"
+                return reply
             results = []
             for b in resp.content:
                 if b.type == "tool_use":
                     out, err = await self._run_tool(b.name, b.input)
+                    errors += int(err and not out.startswith("APPROVAL_REQUIRED"))
                     results.append({"type": "tool_result", "tool_use_id": b.id,
                                     "content": out, "is_error": err})
             self.history.append({"role": "user", "content": results})
@@ -358,6 +410,16 @@ async def run_telegram(agent: Agent):
         async def handle_owner_command(text: str) -> bool:
             parts = text.split()
             cmd = parts[0].lower()
+            if cmd == "/model":
+                choice = parts[1].lower() if len(parts) > 1 else ""
+                if choice in ("auto", "haiku", "sonnet"):
+                    agent.mode = choice
+                    await send(OWNER_ID, f"Model mode: {choice}")
+                else:
+                    await send(OWNER_ID, f"Model mode: {agent.mode}\n/model auto  (haiku, moves to sonnet when needed)"
+                                         "\n/model haiku  (cheapest)\n/model sonnet  (smartest)"
+                                         "\nTip: start any message with ! to use sonnet for that one request.")
+                return True
             if cmd == "/prefs":
                 sub = parts[1].lower() if len(parts) > 1 else "show"
                 if sub == "add" and len(parts) > 2:
