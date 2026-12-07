@@ -1,4 +1,4 @@
-# Grocery & Food Agent (1-hour build)
+# Grocery & Food Agent
 
 You chat on Telegram → Claude plans → Swiggy Instamart/Food tools search, build the cart, and order only after you say YES.
 
