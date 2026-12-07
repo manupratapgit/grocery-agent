@@ -74,5 +74,5 @@ python agent.py --cli
 - Voice notes on Telegram → transcribe → same agent.
 - Price check across Instamart and Food before ordering.
 
-- ## Give it a try
+## Give it a try
 Link to start the agent: https://t.me/GroceryManBot
