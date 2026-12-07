@@ -10,7 +10,7 @@ You chat on Telegram → Claude plans → Swiggy Instamart/Food tools search, bu
 
 ## Timeline
 
-### 0–10 min: Set up the project
+### Set up the project
 ```bash
 cd ~/Downloads/grocery-agent        # wherever you unzipped it
 python3 -m venv .venv && source .venv/bin/activate
@@ -20,7 +20,7 @@ open -e .env                         # paste your ANTHROPIC_API_KEY, save
 open -e prefs.md                     # fill budget, diet, brands, usual list
 ```
 
-### 10–25 min: Connect Swiggy and test in the terminal
+### Connect Swiggy and test in the terminal
 ```bash
 python agent.py --cli
 ```
@@ -28,18 +28,18 @@ python agent.py --cli
 - You should see `Connected to Swiggy. N tools: ...`. Note the tool names.
 - Try: `what addresses do I have saved?` then `find amul butter 500g`.
 
-### 25–40 min: Test a real request (no order yet)
+### Test a real request (no order yet)
 - `get ingredients for paneer butter masala for 2, I have onions and tomatoes, under ₹600`
 - It should search, build a cart and send a summary ending in "Reply YES to place".
 - Do NOT say yes yet. Check prices, quantities and address look right.
 
-### 40–55 min: Move it to your phone (Telegram)
+### Move it to your phone (Telegram)
 1. In Telegram, open **@BotFather** → `/newbot` → pick a name → copy the token into `.env` as `TELEGRAM_BOT_TOKEN`.
 2. Run `python agent.py` and send your bot any message. It replies with "Not allowed. Your chat id is 12345".
 3. Put that number in `.env` as `TELEGRAM_ALLOWED_CHAT_ID`, stop (Ctrl+C) and run `python agent.py` again.
 4. Message the bot from your phone. Only your chat can use it.
 
-### 55–60 min: First real order
+### First real order
 - Small one: `order my usual list`. Read the summary, reply `YES`.
 - Switch to food: set `SWIGGY_MCP_URL=https://mcp.swiggy.com/food` in `.env` and restart.
 
