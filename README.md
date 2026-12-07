@@ -41,7 +41,7 @@ python agent.py --cli
 
 ### First real order
 - Small one: `order my usual list`. Read the summary, reply `YES`.
-- Switch to food: set `SWIGGY_MCP_URL=https://mcp.swiggy.com/food` in `.env` and restart.
+- Food works too: ask for a restaurant meal ("biryani under ₹400"). First start asks for a one-time Swiggy login for Food as well.
 
 ## Safety built in
 - Any tool with place / checkout / confirm / book / pay / cancel in its name is blocked until you reply YES. One YES = one order.

@@ -38,7 +38,8 @@ SHOW_MODEL = os.getenv("SHOW_MODEL", "1") == "1"
 # words that suggest an open-ended request -> start on the smart model
 OPEN_ENDED = re.compile(r"\b(plan|week|weekly|suggest|ideas?|party|something|recipe|menu|dinner|lunch|breakfast|"
                         r"ingredients|guests|healthy|compare|cheapest|best)\b", re.I)
-SWIGGY_URL = os.getenv("SWIGGY_MCP_URL", "https://mcp.swiggy.com/im")  # /im = Instamart, /food = Food
+# Swiggy servers to connect: im = Instamart groceries, food = food delivery
+SWIGGY_SERVERS = [x.strip() for x in os.getenv("SWIGGY_SERVERS", "im,food").split(",") if x.strip()]
 SWIGGY_SCOPE = os.getenv("SWIGGY_SCOPE") or None
 CALLBACK_PORT = int(os.getenv("OAUTH_CALLBACK_PORT", "3030"))
 TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
@@ -85,8 +86,22 @@ Picking the right product:
   "Saved to preferences" to your reply. Rule format:
   "<item>: <first choice>; else <fallback>". Don't save one-off requests.
 
+Instamart vs Food:
+- Groceries and household items -> Instamart tools (search_products, update_cart, get_cart,
+  checkout). Restaurant meals ("biryani", "pizza from Dominos", "dinner from a good place")
+  -> the Food tools (restaurant search, menu, food cart, food order). If unclear, ask once.
+- The two carts are separate. Never mix grocery items and restaurant dishes in one order.
+- For food: prefer restaurants with good ratings and reasonable delivery time, respect the
+  food budget in the preferences, and use the food cart tool to read fees and offers.
+- In the ORDER REVIEW for food, add a line "Restaurant: <name>" after ALERTS. All other
+  rules (review, fees alert, YES before ordering, payment) apply to food too.
+
+Formatting for Telegram:
+- You may use **bold** for labels like ORDER REVIEW or TO PAY. No # headings, no tables,
+  no code blocks, no italics.
+
 Offers and coupons:
-- After every cart change, call get_cart and read the bill breakdown.
+- After every cart change, read the cart (get_cart for Instamart, the food cart tool for Food).
 - Report any discount or offer already applied, and any offer the cart shows as
   available or close to unlocking. If none, say "No offers applied".
 - There is no tool to type in a coupon code. If the user gives one, say it must be
@@ -140,12 +155,15 @@ User preferences (from prefs.md, highest priority):
 # ---------- Swiggy login (OAuth with phone + OTP, done once, tokens saved) ----------
 
 class FileTokenStorage(TokenStorage):
+    def __init__(self, path: Path = TOKEN_FILE):
+        self.path = path
+
     def _load(self) -> dict:
-        return json.loads(TOKEN_FILE.read_text()) if TOKEN_FILE.exists() else {}
+        return json.loads(self.path.read_text()) if self.path.exists() else {}
 
     def _save(self, data: dict) -> None:
-        TOKEN_FILE.write_text(json.dumps(data))
-        TOKEN_FILE.chmod(0o600)
+        self.path.write_text(json.dumps(data))
+        self.path.chmod(0o600)
 
     async def get_tokens(self):
         d = self._load().get("tokens")
@@ -196,9 +214,9 @@ async def wait_for_login() -> AuthorizationCodeResult:
     return AuthorizationCodeResult(code=_callback["code"], state=_callback["state"], iss=_callback.get("iss"))
 
 
-def swiggy_auth() -> OAuthClientProvider:
+def swiggy_auth(url: str, token_file: Path = TOKEN_FILE) -> OAuthClientProvider:
     return OAuthClientProvider(
-        server_url=SWIGGY_URL,
+        server_url=url,
         client_metadata=OAuthClientMetadata(
             client_name="Manu personal grocery agent",
             redirect_uris=[f"http://localhost:{CALLBACK_PORT}/callback"],
@@ -206,7 +224,7 @@ def swiggy_auth() -> OAuthClientProvider:
             response_types=["code"],
             scope=SWIGGY_SCOPE,
         ),
-        storage=FileTokenStorage(),
+        storage=FileTokenStorage(token_file),
         redirect_handler=open_login,
         callback_handler=wait_for_login,
     )
@@ -250,8 +268,8 @@ def remove_pref_line(n: int) -> str | None:
 
 
 class Agent:
-    def __init__(self, session: ClientSession, tools: list[dict]):
-        self.session = session
+    def __init__(self, route: dict, tools: list[dict]):
+        self.route = route  # tool name -> MCP session (Instamart or Food)
         self.tools = tools
         self.claude = AsyncAnthropic()
         self.history: list = []
@@ -287,7 +305,10 @@ class Agent:
             self.approved = False  # one yes = one order
         print(f"  -> tool {name} {json.dumps(args)[:200]}")
         try:
-            result = await self.session.call_tool(name, args)
+            session = self.route.get(name)
+            if session is None:
+                return f"Unknown tool {name}", True
+            result = await session.call_tool(name, args)
         except Exception as e:  # noqa: BLE001
             return f"Tool error: {e}", True
         parts = []
@@ -379,6 +400,19 @@ async def run_cli(agent: Agent):
 ACCESS_FILE = HERE / "allowed_chats.json"
 
 
+def to_tg_html(text: str) -> str:
+    """Telegram does not render markdown by default: convert **bold** / # headings to HTML."""
+    t = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    t = re.sub(r"^#{1,6}\s*(.+)$", r"<b>\1</b>", t, flags=re.M)
+    t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t, flags=re.S)
+    t = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", t)
+    return t
+
+
+def plain(text: str) -> str:
+    return re.sub(r"\*\*(.+?)\*\*", r"\1", re.sub(r"^#{1,6}\s*", "", text, flags=re.M), flags=re.S)
+
+
 def load_allowed() -> dict:
     """{chat_id: name}. Env IDs are always allowed; the first one is the owner."""
     saved = json.loads(ACCESS_FILE.read_text()) if ACCESS_FILE.exists() else {}
@@ -404,8 +438,12 @@ async def run_telegram(agent: Agent):
     async with httpx.AsyncClient(timeout=60) as http:
 
         async def send(chat_id, text):
-            for i in range(0, len(text), 4000):
-                await http.post(f"{api}/sendMessage", json={"chat_id": chat_id, "text": text[i:i + 4000]})
+            for i in range(0, len(text), 3500):
+                chunk = text[i:i + 3500]
+                r = await http.post(f"{api}/sendMessage",
+                                    json={"chat_id": chat_id, "text": to_tg_html(chunk), "parse_mode": "HTML"})
+                if not r.json().get("ok"):  # formatting rejected: send plain text instead
+                    await http.post(f"{api}/sendMessage", json={"chat_id": chat_id, "text": plain(chunk)})
 
         async def handle_owner_command(text: str) -> bool:
             parts = text.split()
@@ -501,19 +539,56 @@ async def run_telegram(agent: Agent):
                 await send(chat_id, reply)
 
 
+async def hold_server(name: str, ready: asyncio.Future, stop: asyncio.Event) -> None:
+    """Owns one Swiggy MCP connection for the life of the bot (each in its own task,
+    so one server failing or dropping can't take the others down)."""
+    url = f"{os.getenv('SWIGGY_BASE', 'https://mcp.swiggy.com')}/{name}"
+    token_file = TOKEN_FILE if name == "im" else HERE / f".swiggy_tokens_{name}.json"
+    try:
+        hc = create_mcp_http_client(auth=swiggy_auth(url, token_file))
+        async with streamable_http_client(url, http_client=hc) as streams:
+            async with ClientSession(streams[0], streams[1]) as session:
+                await session.initialize()
+                listed = (await session.list_tools()).tools
+                ready.set_result((session, listed))
+                await stop.wait()
+    except BaseException as e:  # noqa: BLE001
+        if not ready.done():
+            ready.set_exception(RuntimeError(f"{type(e).__name__}: {e}"))
+        elif not stop.is_set():
+            print(f"Swiggy {name} connection dropped: {e!r}")
+
+
 async def main():
     cli = "--cli" in sys.argv
-    http_client = create_mcp_http_client(auth=swiggy_auth())
-    async with streamable_http_client(SWIGGY_URL, http_client=http_client) as streams:
-        read, write = streams[0], streams[1]
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-            listed = await session.list_tools()
-            tools = [{"name": t.name, "description": t.description or "", "input_schema": t.input_schema}
-                     for t in listed.tools]
-            print(f"Connected to Swiggy. {len(tools)} tools: " + ", ".join(t["name"] for t in tools))
-            agent = Agent(session, tools)
-            await (run_cli(agent) if cli else run_telegram(agent))
+    stop = asyncio.Event()
+    holders = []
+    route: dict = {}
+    tools: list[dict] = []
+    for name in SWIGGY_SERVERS:  # one at a time, so first-time logins don't overlap
+        ready = asyncio.get_running_loop().create_future()
+        holders.append(asyncio.create_task(hold_server(name, ready, stop)))
+        try:
+            session, listed = await ready
+        except Exception as e:  # noqa: BLE001
+            print(f"Could not connect to Swiggy {name} ({e}). Continuing without it.")
+            continue
+        added = []
+        for t in listed:
+            if t.name in route:  # same name on two servers: keep the first
+                continue
+            route[t.name] = session
+            tools.append({"name": t.name, "description": t.description or "", "input_schema": t.input_schema})
+            added.append(t.name)
+        print(f"Connected to Swiggy {name}. {len(added)} tools: " + ", ".join(added))
+    try:
+        if not tools:
+            sys.exit("No Swiggy server connected.")
+        agent = Agent(route, tools)
+        await (run_cli(agent) if cli else run_telegram(agent))
+    finally:
+        stop.set()
+        await asyncio.gather(*holders, return_exceptions=True)
 
 
 if __name__ == "__main__":

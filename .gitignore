@@ -9,3 +9,4 @@ prefs.md
 __pycache__/
 *.pyc
 .DS_Store
+.swiggy_tokens_*.json
