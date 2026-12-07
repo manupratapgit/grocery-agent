@@ -343,7 +343,18 @@ class Agent:
         msgs[-1] = last
         return msgs
 
+    def _strip_thinking(self) -> None:
+        """Thinking blocks are tied to the model + system prompt that made them. Drop them
+        from finished turns, so switching model or editing prefs can't break old history."""
+        for m in self.history:
+            if m["role"] != "assistant" or isinstance(m["content"], str):
+                continue
+            kept = [b for b in m["content"]
+                    if (b.get("type") if isinstance(b, dict) else getattr(b, "type", "")) not in ("thinking", "redacted_thinking")]
+            m["content"] = kept or [{"type": "text", "text": "(ok)"}]
+
     async def ask(self, user_text: str) -> str:
+        self._strip_thinking()
         force_smart = user_text.startswith("!")
         if force_smart:
             user_text = user_text[1:].strip()
@@ -362,6 +373,7 @@ class Agent:
             # auto mode: move up to the smart model if the fast one is struggling
             if self.mode == "auto" and model == MODEL_FAST and (errors >= 2 or step >= 10):
                 model = MODEL_SMART
+                self._strip_thinking()
                 print("  -> switching to smart model")
             resp = await self.claude.messages.create(
                 model=model, max_tokens=2000, system=system,
