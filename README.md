@@ -73,3 +73,6 @@ python agent.py --cli
 - Pantry memory: a tool that writes to `prefs.md` when you say "I have X now".
 - Voice notes on Telegram → transcribe → same agent.
 - Price check across Instamart and Food before ordering.
+
+- ## Give it a try
+Link to start the agent: https://t.me/GroceryManBot
