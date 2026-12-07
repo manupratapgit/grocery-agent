@@ -305,10 +305,11 @@ class Agent:
             self.approved = False  # one yes = one order
         print(f"  -> tool {name} {json.dumps(args)[:200]}")
         try:
-            session = self.route.get(name)
-            if session is None:
+            target = self.route.get(name)
+            if target is None:
                 return f"Unknown tool {name}", True
-            result = await session.call_tool(name, args)
+            session, real_name = target
+            result = await session.call_tool(real_name, args)
         except Exception as e:  # noqa: BLE001
             return f"Tool error: {e}", True
         parts = []
@@ -539,6 +540,33 @@ async def run_telegram(agent: Agent):
                 await send(chat_id, reply)
 
 
+def clean_schema(schema: dict) -> tuple[dict, str]:
+    """Claude's API rejects oneOf/anyOf/allOf at the top of a tool schema. Merge the
+    variants' properties into one object and describe the rule in words instead."""
+    combos = [k for k in ("oneOf", "anyOf", "allOf") if k in schema]
+    if not combos:
+        return schema, ""
+    out = {k: v for k, v in schema.items() if k not in combos}
+    out.setdefault("type", "object")
+    props = dict(out.get("properties", {}))
+    rules = []
+    for k in combos:
+        for variant in schema[k]:
+            if not isinstance(variant, dict):
+                continue
+            for pk, pv in variant.get("properties", {}).items():
+                props.setdefault(pk, pv)
+            req = variant.get("required")
+            if req:
+                rules.append(" + ".join(req))
+    out["properties"] = props
+    note = ""
+    if rules:
+        joiner = "one of" if combos[0] in ("oneOf", "anyOf") else "all of"
+        note = f" Input rule: provide {joiner}: " + "; ".join(sorted(set(rules))) + "."
+    return out, note
+
+
 async def hold_server(name: str, ready: asyncio.Future, stop: asyncio.Event) -> None:
     """Owns one Swiggy MCP connection for the life of the bot (each in its own task,
     so one server failing or dropping can't take the others down)."""
@@ -575,11 +603,15 @@ async def main():
             continue
         added = []
         for t in listed:
-            if t.name in route:  # same name on two servers: keep the first
-                continue
-            route[t.name] = session
-            tools.append({"name": t.name, "description": t.description or "", "input_schema": t.input_schema})
-            added.append(t.name)
+            # same tool name on two servers (e.g. get_addresses): prefix the second one
+            exposed = t.name if t.name not in route else f"{name}_{t.name}"[:64]
+            route[exposed] = (session, t.name)
+            schema, note = clean_schema(t.input_schema)
+            desc = (t.description or "") + note
+            if exposed != t.name:
+                desc = f"[Swiggy {name}] " + desc
+            tools.append({"name": exposed, "description": desc, "input_schema": schema})
+            added.append(exposed)
         print(f"Connected to Swiggy {name}. {len(added)} tools: " + ", ".join(added))
     try:
         if not tools:
